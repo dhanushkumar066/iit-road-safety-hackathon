@@ -2012,19 +2012,8 @@
         // ======================================================
         function setFirebaseBanner(connected) {
             const banner = document.getElementById('demo-banner');
-            if (!banner) return;
-            banner.style.display = 'block';
-            if (connected) {
-                banner.style.backgroundColor = '#10b981';
-                banner.style.color = '#fff';
-                banner.innerHTML = '<i class="fa-solid fa-fire" style="margin-right:6px;"></i> Live Firebase — Real-time data connected';
-            } else {
-                banner.style.backgroundColor = '#f59e0b';
-                banner.style.color = '#000';
-                banner.textContent = 'Firebase connecting... (Enable Firestore in Firebase Console)';
-            }
-            document.getElementById('navbar').classList.add('nav-has-banner');
-            document.querySelectorAll('.page').forEach(p => p.classList.add('has-banner'));
+            if (banner) banner.style.display = 'none';
+            console.log(`[FIREBASE] Status: ${connected ? 'CONNECTED' : 'OFFLINE'}`);
         }
 
         // ======================================================
@@ -2294,6 +2283,114 @@
                 } else {
                     if (map.hasLayer(targetLayer)) map.removeLayer(targetLayer);
                 }
+            }
+        }
+
+        // ======================================================
+        // MAP SEARCH & FILTERS
+        // ======================================================
+
+        function classifyRoadType(road) {
+            if (!road) return 'other';
+            const name = (road.name || '').toLowerCase();
+            const auth = (road.authority || '').toUpperCase();
+            if (name.includes('expressway') || auth === 'NHAI' ||
+                ['UPEIDA', 'MSRDC', 'MMRDA', 'YEIDA', 'NHIDCL'].includes(auth)) {
+                return 'nh';
+            }
+            if (/\bsh[-\s]/i.test(name) || auth.includes('STATE') ||
+                auth === 'PWD RAJASTHAN' || auth === 'JK PWD') {
+                return 'sh';
+            }
+            if (/\bmdr[-\s]/i.test(name)) return 'mdr';
+            return 'other';
+        }
+
+        let _searchMapDebounce = null;
+        function searchMap(query) {
+            clearTimeout(_searchMapDebounce);
+            _searchMapDebounce = setTimeout(() => applyMapFilters(query), 200);
+        }
+
+        function filterMapLayers() {
+            const searchInput = document.querySelector('.map-search input');
+            const query = searchInput ? searchInput.value : '';
+            applyMapFilters(query);
+        }
+
+        function applyMapFilters(rawQuery) {
+            if (!map || !highwaysLayer || !ROADS_DATA) return;
+            const q = (rawQuery || '').trim().toLowerCase();
+            const roadTypeFilter = (document.getElementById('filter-road-type') || {}).value || 'all';
+            const statusFilter = (document.getElementById('filter-status') || {}).value || 'all';
+
+            highwaysLayer.clearLayers();
+            let firstMatch = null;
+            let matchCount = 0;
+
+            ROADS_DATA.forEach(r => {
+                if (!r.start || !r.end || !Array.isArray(r.start) || !Array.isArray(r.end)) return;
+
+                if (q) {
+                    const haystack = `${r.name} ${r.state} ${r.contractor} ${r.authority}`.toLowerCase();
+                    if (!haystack.includes(q)) return;
+                }
+
+                if (roadTypeFilter !== 'all') {
+                    if (classifyRoadType(r) !== roadTypeFilter) return;
+                }
+
+                const color = r.condition === 'Excellent' ? '#10b981'
+                            : (r.condition === 'Good' ? '#0ea5e9'
+                            : (r.condition === 'Fair' ? '#f59e0b' : '#ef4444'));
+
+                const line = L.polyline([r.start, r.end], {
+                    color, weight: 5, opacity: 0.7, roadName: r.name
+                });
+                line.on('mouseover', () => line.setStyle({ weight: 8, opacity: 1 }));
+                line.on('mouseout', () => line.setStyle({ weight: 5, opacity: 0.7 }));
+
+                const budgetPercent = Math.round((r.contractAmount / r.sanctionedBudget) * 100);
+                line.bindPopup(`
+                    <div style="font-family: Inter, sans-serif; color:#000; min-width:250px;">
+                        <span style="background:rgba(14,165,233,0.1); color:#0ea5e9; font-size:0.75rem; font-weight:700; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:6px;">${r.authority} Monitored</span>
+                        <h4 style="margin:0 0 6px; font-size:1rem; color:#0f172a;">${r.name}</h4>
+                        <p style="margin:0 0 6px; font-size:0.8rem; color:#475569;"><strong>Contractor:</strong> ${r.contractor}</p>
+                        <p style="margin:0 0 4px; font-size:0.8rem; color:#475569;"><strong>Sanctioned Budget:</strong> ₹${r.sanctionedBudget.toLocaleString('en-IN')} Cr</p>
+                        <p style="margin:0 0 6px; font-size:0.8rem; color:#475569;"><strong>Contract Amount:</strong> ₹${r.contractAmount.toLocaleString('en-IN')} Cr (${budgetPercent}% utilized)</p>
+                        <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid #e2e8f0; padding-top:6px; margin-top:8px;">
+                            <span style="font-size:0.75rem; color:${r.condition === 'Excellent' ? '#10b981' : (r.condition === 'Good' ? '#0ea5e9' : '#f59e0b')}; font-weight:700;">Condition: ${r.condition}</span>
+                            <span style="font-size:0.75rem; color:#475569; font-weight:600;">Quality: ${r.qualityScore}/10</span>
+                        </div>
+                    </div>
+                `);
+                line.addTo(highwaysLayer);
+
+                matchCount++;
+                if (!firstMatch) firstMatch = r;
+            });
+
+            if (complaintsLayer) {
+                complaintsLayer.eachLayer(layer => {
+                    const status = (layer.options && layer.options._cStatus) || '';
+                    if (statusFilter === 'all') {
+                        if (layer.setStyle) layer.setStyle({ opacity: 1, fillOpacity: 0.85 });
+                    } else {
+                        const want = statusFilter.toLowerCase();
+                        const has = status.toLowerCase();
+                        const match = (want === 'resolved' && (has === 'resolved' || has === 'closed'))
+                                   || (want === 'pending'  && (has === 'pending' || has === 'open' || has === 'escalated'));
+                        if (layer.setStyle) layer.setStyle({ opacity: match ? 1 : 0.05, fillOpacity: match ? 0.85 : 0.05 });
+                    }
+                });
+            }
+
+            if (q && matchCount === 1 && firstMatch) {
+                const lat = (firstMatch.start[0] + firstMatch.end[0]) / 2;
+                const lng = (firstMatch.start[1] + firstMatch.end[1]) / 2;
+                map.setView([lat, lng], 7);
+            } else if (q && matchCount === 0 && typeof showToast === 'function') {
+                showToast('No roads match your search.', 'warning');
             }
         }
 
@@ -2598,7 +2695,8 @@
                     if (!d.lat || !d.lng) return;
                     const color = d.status === 'Resolved' ? '#10b981' : (sevColors[d.severity] || '#f59e0b');
                     const circle = L.circleMarker([d.lat, d.lng], {
-                        radius: 8, fillColor: color, color: '#fff', weight: 1, opacity: 1, fillOpacity: 0.85
+                        radius: 8, fillColor: color, color: '#fff', weight: 1, opacity: 1, fillOpacity: 0.85,
+                        _cStatus: d.status || 'Open'
                     });
                     
                     circle.addTo(complaintsLayer);
@@ -2676,14 +2774,22 @@
         // --- Core Firebase Submit Function (Used by UI Form & Chatbot) ---
         async function submitComplaintDataToFirebase(data) {
             const complaintId = 'RW-' + Math.floor(Math.random() * 90000 + 10000);
-            
-            // Smart coordinates & contractor mapping
-            let lat = data.lat || (20.5937 + (Math.random() - 0.5) * 5); // Default random across India
-            let lng = data.lng || (78.9629 + (Math.random() - 0.5) * 5);
+
+            const addressLooksValid = data.address && data.address !== 'Unknown Area';
+            const gpsInAddress = addressLooksValid && /GPS:\s*-?\d+\.\d+,\s*-?\d+\.\d+/.test(data.address);
+            const roadIsKnown = data.road && data.road !== 'Other' && data.road !== 'Other / Local Road';
+            if (!data.lat || !data.lng) {
+                if (!gpsInAddress && !roadIsKnown && !addressLooksValid) {
+                    throw new Error('Cannot register complaint without a location. Please drag the map pin, share your location, or mention a road name.');
+                }
+            }
+
+            let lat = data.lat;
+            let lng = data.lng;
             const address = data.address || 'Unknown Area';
             const selectedRoad = data.road || 'Other';
-            
-            if (!data.lat || !data.lng) {
+
+            if (!lat || !lng) {
                 const gpsMatch = address.match(/GPS:\s*(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
                 if (gpsMatch) {
                     lat = parseFloat(gpsMatch[1]);
@@ -3904,19 +4010,33 @@
                     if (triggerMatch && triggerMatch[1]) {
                         try {
                             const complaintData = JSON.parse(triggerMatch[1]);
-                            
-                            // Auto-register via our core Firebase function
-                            autoRegisteredComplaintId = await submitComplaintDataToFirebase({
-                                address: `Auto-Detected: ${activeChatbotLat.toFixed(4)}, ${activeChatbotLng.toFixed(4)}`,
-                                lat: activeChatbotLat,
-                                lng: activeChatbotLng,
-                                type: complaintData.type || 'other',
-                                severity: complaintData.severity || 3,
-                                description: complaintData.description || 'Auto-registered by AI Assistant',
-                                road: 'Local AI Detected Road'
-                            });
 
-                            // Strip the trigger block from the visible text
+                            try {
+                                autoRegisteredComplaintId = await submitComplaintDataToFirebase({
+                                    address: (activeChatbotLat && activeChatbotLng)
+                                        ? `Auto-Detected: ${activeChatbotLat.toFixed(4)}, ${activeChatbotLng.toFixed(4)}`
+                                        : 'Unknown Area',
+                                    lat: activeChatbotLat,
+                                    lng: activeChatbotLng,
+                                    type: complaintData.type || 'other',
+                                    severity: complaintData.severity || 3,
+                                    description: complaintData.description || 'Auto-registered by AI Assistant',
+                                    road: 'Local AI Detected Road'
+                                });
+                            } catch (regErr) {
+                                console.warn('Auto-complaint registration refused:', regErr.message);
+                                autoRegisteredComplaintId = null;
+                                chat.innerHTML += `
+                                    <div class="message msg-bot" style="background-color: rgba(245, 158, 11, 0.1); border-left: 4px solid var(--warning);">
+                                        <div style="color: var(--warning); font-weight: 700; margin-bottom: 4px;">
+                                            <i class="fa-solid fa-triangle-exclamation"></i> Couldn't auto-register
+                                        </div>
+                                        <div style="font-size: 0.9rem;">
+                                            ${regErr.message}
+                                        </div>
+                                    </div>`;
+                            }
+
                             cleanReply = cleanReply.replace(triggerRegex, '').trim();
                         } catch (parseErr) {
                             console.warn("Failed to parse auto-complaint trigger:", parseErr);
